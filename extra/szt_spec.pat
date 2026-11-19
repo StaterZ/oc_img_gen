@@ -135,9 +135,9 @@ struct Sample<auto desc> {
 
 struct Packet {
 	u8 track_id;
-	match (file.track_descs[track_id].kind) {
-		(DescKind::Video): Frame<file.track_descs[track_id].desc> content;
-		(DescKind::Audio): Sample<file.track_descs[track_id].desc> content;
+	match (track_descs[track_id].kind) {
+		(DescKind::Video): Frame<track_descs[track_id].desc> content;
+		(DescKind::Audio): Sample<track_descs[track_id].desc> content;
 	}
 };
 
@@ -150,18 +150,18 @@ struct StreamDesc {
 
 fn stream_num_packets(u32 stream_id) {
 	u32 total = 0;
-	for (u32 i = 0, i < file.header.num_tracks, i += 1) {
-		if (file.track_descs[i].stream_id == stream_id) {
-			total += file.track_descs[i].num_packets;
+	for (u32 i = 0, i < header.num_tracks, i += 1) {
+		if (track_descs[i].stream_id == stream_id) {
+			total += track_descs[i].num_packets;
 		}
 	}
 	return total;
 };
 
 fn stream_is_pcm(u32 stream_id) {
-	for (u32 i = 0, i < file.header.num_tracks, i += 1) {
-		if (file.track_descs[i].stream_id == stream_id) {
-			return file.track_descs[i].kind == DescKind::Pcm;
+	for (u32 i = 0, i < header.num_tracks, i += 1) {
+		if (track_descs[i].stream_id == stream_id) {
+			return track_descs[i].kind == DescKind::Pcm;
 		}
 	}
 	return false;
@@ -169,8 +169,8 @@ fn stream_is_pcm(u32 stream_id) {
 
 struct Stream {
 	u32 stream_id = std::core::array_index();
-	u32 offset = file.stream_descs[stream_id].offset;
-	u32 num_bytes = file.stream_descs[stream_id].num_bytes;
+	u32 offset = stream_descs[stream_id].offset;
+	u32 num_bytes = stream_descs[stream_id].num_bytes;
 	if (stream_is_pcm(stream_id)) {
 		u8 pcm[num_bytes] @ offset;
 	} else {
@@ -178,11 +178,8 @@ struct Stream {
 	}
 };
 
-struct File {
-	Header header;
-	Desc track_descs[header.num_tracks];
-	StreamDesc stream_descs[header.num_streams];
-	Stream streams[header.num_streams];
-};
-
-File file @ 0x00;
+//placed one by one at the top level, so the structs and functions above can use them while the streams are parsed
+Header header @ 0x00;
+Desc track_descs[header.num_tracks] @ addressof(header) + sizeof(header);
+StreamDesc stream_descs[header.num_streams] @ addressof(track_descs) + sizeof(track_descs);
+Stream streams[header.num_streams] @ addressof(stream_descs) + sizeof(stream_descs);
