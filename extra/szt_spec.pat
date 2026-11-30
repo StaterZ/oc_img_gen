@@ -109,11 +109,11 @@ struct Header {
 	std::string::SizedString<u16> settings; //"key: value" lines
 	
 	std::assert(magic == "sztb", "bad magic");
-	std::assert(version == 8, "bad version");
+	std::assert(version == 9, "bad version");
 };
 
 struct Frame<auto desc> {
-	u16 commands_len;
+	u32 commands_len;
 	CommandKind command_kind;
 	match (command_kind) {
 		(CommandKind::Text): std::ByteSizedArray<Command<CommandKind::Text>, commands_len> commands;

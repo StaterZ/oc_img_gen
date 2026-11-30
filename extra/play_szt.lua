@@ -245,7 +245,7 @@ end
 
 local szt = {
 	magic = "sztb",
-	version = 8,
+	version = 9,
 }
 
 local args, ops = shell.parse(...)
@@ -608,7 +608,7 @@ do --video player
 	)
 		local frame_elapsed = os.clock() - frame_begin_time
 		local presented_packet_time = track.presented_packet_index * track.time_base
-		local packet_header_len = 4 --track_id = 1b, commands_len = 2b, command_kind = 1b
+		local packet_header_len = 6 --track_id = 1b, commands_len = 4b, command_kind = 1b
 		local packet_len = commands_len + packet_header_len
 		local num_free, num_buffers = 0, 0
 		for _, pool in pairs(pools) do
@@ -2143,7 +2143,7 @@ local function play(gpu, file, surfaces, open_file, link, header)
 
 				local file = stream.file
 				if track.kind == 0x00 then --video
-					local commands_len = read_u16(file)
+					local commands_len = read_u32(file)
 					if track.is_shown then
 						draw_frame(track, commands_len, file:read(commands_len + 1)) --command_kind = 1b
 					else

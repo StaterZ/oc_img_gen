@@ -88,7 +88,7 @@ impl Command {
 #[derive(DekuWrite, DekuRead)]
 #[deku(ctx = "desc: &Descriptor")]
 pub struct Frame {
-	#[deku(endian = "little", update = "self.commands.len()")] pub commands_len: u16,
+	#[deku(endian = "little", update = "self.commands.len()")] pub commands_len: u32,
 	pub command_kind: CommandKind,
 	#[deku(count = "commands_len")] pub commands: Vec<u8>,
 	//pub commands: Vec<Command>,
@@ -463,7 +463,7 @@ impl<'a> VideoEncoder<'a> {
 		let use_of = |cost: f32, budget: f32| if budget > 0.0 { 100.0 * cost / budget } else { 0.0 };
 		let gpu_use = use_of(sample.gpu_cost, sample.gpu_budget);
 		let cpu_use = use_of(sample.cpu_cost, sample.cpu_budget);
-		let num_bytes = 1 + 2 + 1 + frame.commands.len(); //track id, commands_len, command_kind, commands
+		let num_bytes = 1 + 4 + 1 + frame.commands.len(); //track id, commands_len, command_kind, commands
 
 		#[cfg(feature = "charts")] {
 			let time = (self.desc.rate.cast::<usize>() * self.stats.num_frames).into_flt::<f64>();
