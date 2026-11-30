@@ -8,7 +8,7 @@ use minifb::{Key, Window, WindowOptions};
 use num::traits::ConstZero;
 use palette::{Srgb, rgb::channels::Argb};
 use triple_buffer::TripleBuffer;
-use display_info::DisplayInfo;
+#[cfg(not(windows))] use display_info::DisplayInfo;
 
 use crate::{
 	audio::{VoiceStateFlt, packet::Sample}, encoder::media_container::{MediaFile, Packet, PacketContent}, math::*, video::{braille, cmd::packet::Frame},
@@ -88,6 +88,51 @@ fn remove_title_bar(window: &Window) {
 	}
 }
 
+/// the part of the primary display windows may cover, which leaves out the taskbar
+#[cfg(windows)]
+fn screen_area() -> Option<(Point<isize>, Size<usize>)> {
+	use windows::Win32::Foundation::RECT;
+	use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+
+	let mut rect = RECT::default();
+	unsafe {
+		SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut rect as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
+	}
+	Some((
+		Point::new(rect.left as isize, rect.top as isize),
+		Size::new((rect.right - rect.left) as usize, (rect.bottom - rect.top) as usize),
+	))
+}
+
+#[cfg(not(windows))]
+fn screen_area() -> Option<(Point<isize>, Size<usize>)> {
+	let display = DisplayInfo::all().ok()?.into_iter().find(|d| d.is_primary)?;
+	Some((
+		Point::new(display.x as isize, display.y as isize),
+		Size::new(display.width as usize, display.height as usize),
+	))
+}
+
+/// how much the title bar and borders add to a window that keeps them
+#[cfg(windows)]
+fn decoration_size() -> Size<usize> {
+	use windows::Win32::Foundation::RECT;
+	use windows::Win32::UI::WindowsAndMessaging::{AdjustWindowRect, WS_OVERLAPPEDWINDOW, WS_MAXIMIZEBOX, WS_THICKFRAME};
+
+	//the style minifb gives windows that can't be resized
+	let style = WS_OVERLAPPEDWINDOW & !(WS_MAXIMIZEBOX | WS_THICKFRAME);
+	let mut rect = RECT::default();
+	match unsafe { AdjustWindowRect(&mut rect, style, false) } {
+		Ok(()) => Size::new((rect.right - rect.left) as usize, (rect.bottom - rect.top) as usize),
+		Err(_) => Size::ZERO,
+	}
+}
+
+#[cfg(not(windows))]
+fn decoration_size() -> Size<usize> {
+	Size::ZERO
+}
+
 pub fn play(args: Cli) -> anyhow::Result<()> {
 	let file = std::fs::read(&args.in_path)?;
 	let file = MediaFile::from_bytes(&file)?;
@@ -131,11 +176,10 @@ pub fn play(args: Cli) -> anyhow::Result<()> {
 		})
 		.collect();
 
-	let display = DisplayInfo::all()
-		.ok()
-		.and_then(|displays| displays.into_iter().find(|d| d.is_primary));
-	let display_pos = display.as_ref().map_or(Point::ZERO, |d| Point::new(d.x as isize, d.y as isize));
-	let display_size = display.as_ref().map(|d| Size::new(d.width as usize, d.height as usize));
+	let screen = screen_area();
+	let display_pos = screen.map_or(Point::ZERO, |(pos, _)| pos);
+	let display_size = screen.map(|(_, size)| size);
+	let decoration = decoration_size();
 
 	//the whole matrix shares one scale, so its bounds have to fit the display together
 	let matrix_bounds = layouts
@@ -168,7 +212,11 @@ pub fn play(args: Cli) -> anyhow::Result<()> {
 		.map(|layout| {
 			let scale = match layout.matrix_pos {
 				Some(_) => matrix_scale.unwrap(),
-				None => pick_scale(args.scale, layout.size_pixels, display_size),
+				//the title bar and borders have to fit too
+				None => pick_scale(args.scale, layout.size_pixels, display_size.map(|d| Size::new(
+					d.w.saturating_sub(decoration.w),
+					d.h.saturating_sub(decoration.h),
+				))),
 			};
 			let window_size = layout.size_pixels * scale;
 
@@ -188,7 +236,8 @@ pub fn play(args: Cli) -> anyhow::Result<()> {
 				let pos = matrix_origin.unwrap() + pos * scale as isize;
 				window.set_position(pos.x, pos.y);
 			} else if let Some(display_size) = display_size {
-				let free = display_size.cast::<isize>() - window_size.cast::<isize>();
+				//minifb positions the outer window, so center that
+				let free = display_size.cast::<isize>() - (window_size + decoration).cast::<isize>();
 				let pos = display_pos + Point::new(free.x.max(0), free.y.max(0)) / 2;
 				window.set_position(pos.x, pos.y);
 			}

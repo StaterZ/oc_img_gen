@@ -35,7 +35,6 @@ realfft = "3.5.1"
 minifb = "0.29.0"
 cpal = "0.18.2"
 triple_buffer = "9.0.1"
-display-info = "0.5.10"
 
 #utilities
 itertools = "0.15.0"
@@ -53,6 +52,9 @@ palette = "0.7.7"
 image = "0.25.10"
 grid = "1.0.1"
 ordered-float = "5.5.1"
+
+[target.'cfg(not(windows))'.dependencies]
+display-info = "0.5.10"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
