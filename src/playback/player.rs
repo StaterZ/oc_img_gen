@@ -4,7 +4,7 @@ use clap::Parser;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use indicatif::ProgressBar;
 use itertools::Itertools;
-use minifb::{Key, Scale, Window, WindowOptions};
+use minifb::{Key, Window, WindowOptions};
 use num::traits::ConstZero;
 use palette::{Srgb, rgb::channels::Argb};
 use triple_buffer::TripleBuffer;
@@ -14,29 +14,6 @@ use crate::{
 	audio::{VoiceStateFlt, packet::Sample}, encoder::media_container::{MediaFile, Packet, PacketContent}, math::*, video::{braille, cmd::packet::Frame},
 };
 use super::{self as shared, DrawOptions, DrawTarget, Gpu, VoiceState};
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
-pub enum CliScale {
-	X1,
-	X2,
-	X4,
-	X8,
-	X16,
-	X32,
-}
-
-impl From<CliScale> for Scale {
-	fn from(value: CliScale) -> Self {
-		match value {
-			CliScale::X1 => Scale::X1,
-			CliScale::X2 => Scale::X2,
-			CliScale::X4 => Scale::X4,
-			CliScale::X8 => Scale::X8,
-			CliScale::X16 => Scale::X16,
-			CliScale::X32 => Scale::X32,
-		}
-	}
-}
 
 #[derive(Parser, Debug)]
 pub struct Cli {
@@ -66,8 +43,13 @@ pub struct Cli {
 	)]
 	pub matrix_screen_size: Option<Size<usize>>,
 
-	#[arg(short = 's', long = "scale", help = "scale of screens")]
-	pub scale: Option<CliScale>,
+	#[arg(
+		short = 's',
+		long = "scale",
+		help = "integer scale of screens, defaults to the largest one that fits the primary display (the whole matrix when playing one)",
+		value_parser = clap::value_parser!(u32).range(1..),
+	)]
+	pub scale: Option<u32>,
 
 	#[arg(
 		short = 'S',
@@ -115,7 +97,7 @@ pub fn play(args: Cli) -> anyhow::Result<()> {
 		return Ok(());
 	}
 
-	let video_tracks = file.track_descs
+	let layouts: Vec<TrackLayout> = file.track_descs
 		.iter()
 		.enumerate()
 		.filter(|(_, desc)| desc.content.is_video())
@@ -131,25 +113,8 @@ pub fn play(args: Cli) -> anyhow::Result<()> {
 				)
 			};
 
-			let scale = args.scale.map_or_else(
-				|| if pos.is_none() { Scale::FitScreen } else { Scale::X1 },
-				|scale| scale.into(),
-			);
-
-			let mut window = Window::new(
-				&format!("Playing: {}", desc.name),
-				size_pixels.w,
-				size_pixels.h,
-				WindowOptions {
-					resize: false,
-					scale,
-					..Default::default()
-				},
-			).expect("Failed to open window");
-
-			if let Some(pos) = pos {
-				#[cfg(windows)] remove_title_bar(&window);
-
+			//where the track sits in the matrix, in unscaled pixels
+			let matrix_pos = pos.map(|pos| {
 				let gap_size = args.matrix_gap_size
 					.or_else(|| args.matrix_screen_size
 						.map(|matrix_screen_size| {
@@ -159,23 +124,82 @@ pub fn play(args: Cli) -> anyhow::Result<()> {
 						}))
 					.unwrap_or(Size::ZERO);
 
-				let pos = pos * (size_pixels + gap_size).cast::<isize>();
+				pos * (size_pixels + gap_size).cast::<isize>()
+			});
+
+			TrackLayout { index, name: &desc.name, size_cells, size_pixels, matrix_pos }
+		})
+		.collect();
+
+	let display = DisplayInfo::all()
+		.ok()
+		.and_then(|displays| displays.into_iter().find(|d| d.is_primary));
+	let display_pos = display.as_ref().map_or(Point::ZERO, |d| Point::new(d.x as isize, d.y as isize));
+	let display_size = display.as_ref().map(|d| Size::new(d.width as usize, d.height as usize));
+
+	//the whole matrix shares one scale, so its bounds have to fit the display together
+	let matrix_bounds = layouts
+		.iter()
+		.filter_map(|layout| layout.matrix_pos.map(|pos| (pos, layout.size_pixels.cast::<isize>())))
+		.fold(None, |bounds: Option<(Point<isize>, Point<isize>)>, (pos, size)| {
+			let end = Point::new(pos.x + size.w, pos.y + size.h);
+			Some(match bounds {
+				None => (pos, end),
+				Some((min, max)) => (
+					Point::new(min.x.min(pos.x), min.y.min(pos.y)),
+					Point::new(max.x.max(end.x), max.y.max(end.y)),
+				),
+			})
+		});
+	let matrix_scale = matrix_bounds.map(|(min, max)| {
+		let size = Size::new(max.x - min.x, max.y - min.y).cast::<usize>();
+		pick_scale(args.scale, size, display_size)
+	});
+	//centers the matrix on the display
+	let matrix_origin = matrix_bounds.zip(matrix_scale).map(|((min, max), scale)| {
+		let scale = scale as isize;
+		let size = Point::new(max.x - min.x, max.y - min.y) * scale;
+		let free = display_size.map_or(Point::ZERO, |d| Point::new(d.w as isize, d.h as isize) - size);
+		display_pos + Point::new(free.x.max(0), free.y.max(0)) / 2 - min * scale
+	});
+
+	let video_tracks = layouts
+		.into_iter()
+		.map(|layout| {
+			let scale = match layout.matrix_pos {
+				Some(_) => matrix_scale.unwrap(),
+				None => pick_scale(args.scale, layout.size_pixels, display_size),
+			};
+			let window_size = layout.size_pixels * scale;
+
+			let mut window = Window::new(
+				&format!("Playing: {}", layout.name),
+				window_size.w,
+				window_size.h,
+				WindowOptions {
+					resize: false,
+					..Default::default()
+				},
+			).expect("Failed to open window");
+
+			if let Some(pos) = layout.matrix_pos {
+				#[cfg(windows)] remove_title_bar(&window);
+
+				let pos = matrix_origin.unwrap() + pos * scale as isize;
 				window.set_position(pos.x, pos.y);
-			} else if let Ok(displays) = DisplayInfo::all() {
-				if let Some(display) = displays.iter().filter(|d| d.is_primary).next() {
-					let display_size = Size::new(display.width, display.height).cast::<isize>();
-					let window_size = window.get_size();
-					let window_size = Size::new(window_size.0, window_size.1).cast::<isize>();
-					let pos = (display_size - window_size) / 2;
-					window.set_position(pos.x, pos.y);
-				}
+			} else if let Some(display_size) = display_size {
+				let free = display_size.cast::<isize>() - window_size.cast::<isize>();
+				let pos = display_pos + Point::new(free.x.max(0), free.y.max(0)) / 2;
+				window.set_position(pos.x, pos.y);
 			}
 
 			VideoTrack {
-				id: index as u8,
+				id: layout.index as u8,
 				window,
-				target: DrawTarget::new(size_pixels, size_cells, 0xff00ff),
+				target: DrawTarget::new(layout.size_pixels, layout.size_cells, 0xff00ff),
 				gpu: Gpu::new(),
+				scale,
+				scaled: Vec::new(),
 			}
 		})
 		.collect();
@@ -272,12 +296,7 @@ pub fn play(args: Cli) -> anyhow::Result<()> {
 		for video_track in render_state.video_tracks.iter_mut() {
 			if !video_track.window.is_open() || video_track.window.is_key_down(Key::Escape) { break 'outer; }
 
-			video_track.window
-				.update_with_buffer(
-					video_track.target.image.buffer(),
-					video_track.target.image.size().w,
-					video_track.target.image.size().h,
-				).expect("Failed to update window");
+			video_track.present();
 		}
 	}
 	Ok(())
@@ -413,14 +432,62 @@ fn render(state: &mut RenderState, args: &Cli) -> anyhow::Result<()> {
 	Ok(())
 }
 
+struct TrackLayout<'a> {
+	index: usize,
+	name: &'a str,
+	size_cells: Size<usize>,
+	size_pixels: Size<usize>,
+	/// position in the matrix in unscaled pixels, if the track is part of one
+	matrix_pos: Option<Point<isize>>,
+}
+
+/// the forced scale, or the largest integer scale at which `content` still fits the display
+fn pick_scale(forced: Option<u32>, content: Size<usize>, display: Option<Size<usize>>) -> usize {
+	if let Some(scale) = forced { return scale as usize; }
+	let Some(display) = display else { return 1; };
+	(display.w / content.w.max(1))
+		.min(display.h / content.h.max(1))
+		.max(1)
+}
+
 struct VideoTrack {
 	id: u8,
 	window: Window,
 	target: DrawTarget,
 	gpu: Gpu,
+	/// integer upscale applied before presenting, minifb only scales by powers of two
+	scale: usize,
+	scaled: Vec<u32>,
 }
 
 impl VideoTrack {
+	fn present(&mut self) {
+		let size = self.target.image.size();
+		if self.scale == 1 {
+			self.window
+				.update_with_buffer(self.target.image.buffer(), size.w, size.h)
+				.expect("Failed to update window");
+			return;
+		}
+
+		let scaled_size = size * self.scale;
+		self.scaled.resize(scaled_size.area(), 0);
+		for (y, row) in self.target.image.buffer().chunks_exact(size.w).enumerate() {
+			let first = y * self.scale * scaled_size.w;
+			for (x, pixel) in row.iter().enumerate() {
+				let start = first + x * self.scale;
+				self.scaled[start..start + self.scale].fill(*pixel);
+			}
+			for i in 1..self.scale {
+				self.scaled.copy_within(first..first + scaled_size.w, first + i * scaled_size.w);
+			}
+		}
+
+		self.window
+			.update_with_buffer(&self.scaled, scaled_size.w, scaled_size.h)
+			.expect("Failed to update window");
+	}
+
 	fn draw_packet(&mut self, opts: &DrawOptions, packet: &Frame) -> anyhow::Result<()> {
 		self.target.draw_packet(&mut self.gpu, opts, packet)
 	}
