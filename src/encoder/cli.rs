@@ -43,7 +43,7 @@ pub fn process_args(mut args: Cli) -> anyhow::Result<EncoderConfig> {
 	}
 
 	let machine = args.tier.into();
-	let video_config = build_video_config(*args.fill_color, &video_specs, &machine, &args.in_path)?;
+	let video_config = build_video_config(*args.fill_color, args.accelerator, &video_specs, &machine, &args.in_path)?;
 	let audio_configs = build_audio_configs(&AudioOpts::default(), &audio_specs, &pcm_specs)?;
 	if video_config.is_none() && audio_configs.is_empty() {
 		anyhow::bail!("there are no tracks to encode. add one with --video, --audio or --pcm");
@@ -238,6 +238,7 @@ fn describe_settings(args: &Cli, video_config: Option<&VideoConfig>, audio_confi
 	if let Some(video_config) = video_config {
 		lines.push(format!("video: {} tracks on a {} canvas", video_config.track_descs_data.len(), video_config.container_size));
 		lines.push(format!("  fill color: {}", CliSrgb8(video_config.fill_color)));
+		lines.push(format!("  accelerator: {}", value_name(&video_config.accelerator)));
 		for desc in &video_config.track_descs_data {
 			lines.push(format!("  track: {}", desc.name));
 			lines.push(format!("    size: {}", desc.size));
@@ -275,7 +276,7 @@ fn describe_settings(args: &Cli, video_config: Option<&VideoConfig>, audio_confi
 
 /// all video tracks cut their area from one canvas. tracks with `at` (and matrix cells) are placed on it,
 /// and the canvas is just large enough to hold them. tracks without `at` show the whole canvas instead
-fn build_video_config(fill_color: Srgb<u8>, specs: &[VideoSpec], machine: &Machine, in_path: &Path) -> anyhow::Result<Option<VideoConfig>> {
+fn build_video_config(fill_color: Srgb<u8>, accelerator: Accelerator, specs: &[VideoSpec], machine: &Machine, in_path: &Path) -> anyhow::Result<Option<VideoConfig>> {
 	if specs.is_empty() {
 		return Ok(None);
 	}
@@ -376,6 +377,7 @@ fn build_video_config(fill_color: Srgb<u8>, specs: &[VideoSpec], machine: &Machi
 		track_descs_data: placed.into_iter().chain(unplaced).collect(),
 		container_size,
 		fill_color,
+		accelerator,
 	}))
 }
 
@@ -407,6 +409,16 @@ pub enum VideoFilter {
 pub enum Budget {
 	Direct,
 	Buffered,
+}
+
+/// how the batches of a frame are put in order, to need as few color changes as possible
+#[derive(Debug, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
+pub enum Accelerator {
+	/// greedy, picks the next batch from hashmaps of the colors set right now. fast
+	Hashmap,
+	/// exact (optimal) traveling salesman order. the search is exponential, so on a frame it can not prove within its
+	/// step budget it keeps the best order it found. slower than hashmap
+	Exact,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, clap::ValueEnum)]
@@ -544,6 +556,15 @@ pub struct Cli {
 		default_value_t = Srgb::<u8>::from_u32::<Argb>(0x000000).into(),
 	)]
 	fill_color: CliSrgb8,
+
+	#[arg(
+		value_enum,
+		short = 'A',
+		long = "accelerator",
+		help = "How to order the draw calls of a frame to need fewer color changes",
+		default_value_t = Accelerator::Hashmap,
+	)]
+	accelerator: Accelerator,
 
 	#[command(flatten)]
 	tracks: Tracks,

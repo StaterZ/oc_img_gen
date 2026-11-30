@@ -9,7 +9,7 @@ use szu::iter::RleRun;
 
 use crate::math::*;
 use crate::encoder::{
-	cli::{Budget, VideoFilter, BrailleStrategy, ColorDiffStrategy},
+	cli::{Accelerator, Budget, VideoFilter, BrailleStrategy, ColorDiffStrategy},
 	media_container::{
 		Descriptor as TrackDescriptor,
 		Packet,
@@ -113,6 +113,9 @@ pub struct VideoEncoder<'a> {
 	machine: &'a Machine,
 	acceptable_loss: Frac<u32>,
 	loss_step: Frac<u32>,
+	accelerator: Accelerator,
+	/// where the exact accelerator shows its bar on slow frames
+	progress: Option<indicatif::MultiProgress>,
 	pub stats: EncodeStats,
 	#[cfg(feature = "charts")] chart: charts_rs::MultiChart,
 	#[cfg(feature = "charts")] chart_path: std::path::PathBuf,
@@ -183,6 +186,8 @@ impl<'a> VideoEncoder<'a> {
 		machine: &'a Machine,
 		acceptable_loss: Frac<u32>,
 		loss_step: Frac<u32>,
+		accelerator: Accelerator,
+		progress: Option<indicatif::MultiProgress>,
 		out_path: &Path,
 	) -> Self {
 		//next to the output, named after it
@@ -236,6 +241,8 @@ impl<'a> VideoEncoder<'a> {
 			machine,
 			acceptable_loss,
 			loss_step,
+			accelerator,
+			progress,
 			stats: EncodeStats::default(),
 			#[cfg(feature = "charts")] chart,
 			#[cfg(feature = "charts")] chart_path,
@@ -378,7 +385,7 @@ impl<'a> VideoEncoder<'a> {
 
 			let mut renderer = CachedRenderer::new(StatRenderer::new(SztRenderer::<CMD_KIND>::new()));
 			let mut work_frame = self.prev_frame.clone();
-			batcher::draw(&mut renderer, &frame, &mut work_frame, losses.as_ref(), Command::MAX_BRAILLE_COUNT, loss, formatter);
+			batcher::draw(&mut renderer, &frame, &mut work_frame, losses.as_ref(), Command::MAX_BRAILLE_COUNT, loss, formatter, self.accelerator, self.progress.as_ref());
 			let renderer = renderer.into_inner();
 			let mut stats = renderer.get_stats();
 			let gpu_cost = match self.budget {

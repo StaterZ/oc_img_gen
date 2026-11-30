@@ -16,7 +16,7 @@ use palette::Srgb;
 
 use crate::{
 	encoder::{
-		cli::{BrailleStrategy, Budget, ColorDiffStrategy, VideoFilter}, media_container::Descriptor as TrackDescriptor, muxer::{Muxer, PacketWriter}, reader::{DecoderInterface, FrameInterface, Reader, ReaderData}
+		cli::{Accelerator, BrailleStrategy, Budget, ColorDiffStrategy, VideoFilter}, media_container::Descriptor as TrackDescriptor, muxer::{Muxer, PacketWriter}, reader::{DecoderInterface, FrameInterface, Reader, ReaderData}
 	}, math::*, video::cmd::machine::Machine
 };
 
@@ -31,6 +31,7 @@ pub struct VideoConfig {
 	pub track_descs_data: Vec<VideoDescData>,
 	pub container_size: Size<usize>,
 	pub fill_color: Srgb<u8>,
+	pub accelerator: Accelerator,
 }
 
 pub struct VideoDescData {
@@ -160,6 +161,8 @@ impl<'a, 'b> VideoReader<'a, 'b> {
 					&machine,
 					track_data.acceptable_loss,
 					track_data.loss_step,
+					config.accelerator,
+					cfg!(not(feature = "log")).then(|| multi_progress.clone()),
 					out_path,
 				)
 			})

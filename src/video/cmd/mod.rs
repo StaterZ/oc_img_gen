@@ -1,4 +1,4 @@
-use crate::math::Frac;
+use crate::{math::Frac, encoder::cli::Accelerator};
 
 use super::{braille::Braille, image::Image, oc_color::{formatters::Formatter, PackedColor}};
 use renderers::{CachedRenderer, CodeRenderer, Renderer};
@@ -21,6 +21,6 @@ pub fn code_gen(frame: &TermFrame, prev_frame: &mut Option<TermFrame>, acceptabl
 		format!(include_str!("bootstrap.lua"), frame.size().w, frame.size().h),
 		formatter
 	));
-	batcher::draw(&mut renderer, &frame, prev_frame, None, 64, acceptable_loss, formatter);
+	batcher::draw(&mut renderer, &frame, prev_frame, None, 64, acceptable_loss, formatter, Accelerator::Hashmap, None);
 	renderer.into_inner().build()
 }
