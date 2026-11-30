@@ -71,7 +71,17 @@ impl<'a, TDecoder: DecoderInterface> ReaderData<'a, TDecoder> {
 		//with no known length, read until eof
 		let end_ts = duration_ts.map_or(i64::MAX, |duration_ts| start_ts + duration_ts);
 
-		let range_ts = range.start().map_or(start_ts, |start| ns_to_ts(start.as_nanos()))..=range.end().map_or(end_ts, |end| ns_to_ts(end.as_nanos()));
+		//every stream counts time from the start of the container, so tracks whose streams start at different times stay in sync
+		//and --start and --end are relative to it. the container start is in microseconds and can be negative
+		let container_start_us = unsafe { (*ictx.as_ptr()).start_time }; //SAFETY: the context is open for as long as ictx lives
+		let origin_ts = match container_start_us {
+			AV_NOPTS_VALUE => start_ts,
+			origin_us => {
+				let origin_ts = ns_to_ts(origin_us.unsigned_abs() as u128 * 1000);
+				if origin_us < 0 { -origin_ts } else { origin_ts }
+			},
+		};
+		let range_ts = range.start().map_or(origin_ts, |start| origin_ts + ns_to_ts(start.as_nanos()))..=range.end().map_or(end_ts, |end| origin_ts + ns_to_ts(end.as_nanos()));
 
 		//frames per stream tick. nb_frames is often not set (mkv, webm), so fall back to the frame rate
 		let frames_per_ts = match duration_ts {
